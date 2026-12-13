@@ -69,3 +69,76 @@ body {
   background-clip: text;
   color: transparent;
 }
+
+/* ---------- Docs typography ---------- */
+.prose {
+  --tw-prose-body: inherit;
+}
+
+.prose h1 {
+  font-weight: 650;
+}
+
+.prose h2 {
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--color-fd-border);
+  font-weight: 600;
+}
+
+.prose h2:first-child {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 1rem;
+}
+
+.prose h3 {
+  font-weight: 600;
+}
+
+.prose p,
+.prose li {
+  line-height: 1.75;
+}
+
+.prose a:not([data-card]) {
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+
+.prose table {
+  border: 1px solid var(--color-fd-border);
+}
+
+.prose thead tr {
+  background: var(--color-fd-muted);
+}
+
+.prose th {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-fd-muted-foreground);
+  font-weight: 500;
+}
+
+.prose tbody tr {
+  border-top: 1px solid color-mix(in srgb, var(--color-fd-border) 70%, transparent);
+  transition: background 0.15s;
+}
+
+.prose tbody tr:hover {
+  background: color-mix(in srgb, var(--color-fd-muted) 60%, transparent);
+}
+
+.prose :not(pre) > code {
+  background: var(--color-fd-muted);
+  border: 1px solid var(--color-fd-border);
+  padding: 0.1em 0.4em;
+}
+
+/* Callouts: accent bar on the left */
+.prose div[role='alert'],
+.prose [class*='fd-callout'] {
+  border-left-width: 3px;
+}
