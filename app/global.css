@@ -142,3 +142,50 @@ body {
 .prose [class*='fd-callout'] {
   border-left-width: 3px;
 }
+
+/* ---------- HTTP method badges ---------- */
+.method-badge,
+.prose :not(pre) > code[data-method] {
+  --m: #a3a3a3;
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  padding: 0 0.45em;
+  margin-right: 0.15em;
+  color: var(--m) !important;
+  background: color-mix(in srgb, var(--m) 14%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--m) 35%, transparent) !important;
+}
+
+.method-badge[data-method='GET'],
+code[data-method='GET'] {
+  --m: #34d399;
+}
+
+.method-badge[data-method='POST'],
+code[data-method='POST'] {
+  --m: #60a5fa;
+}
+
+:root:not(.dark) .method-badge[data-method='GET'],
+:root:not(.dark) code[data-method='GET'] {
+  --m: #059669;
+}
+
+:root:not(.dark) .method-badge[data-method='POST'],
+:root:not(.dark) code[data-method='POST'] {
+  --m: #2563eb;
+}
+
+/* Code blocks */
+figure.shiki,
+.prose figure {
+  border-color: var(--color-fd-border);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-fd-foreground) 22%, transparent);
+}
