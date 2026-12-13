@@ -1,0 +1,15 @@
+{
+  "title": "Kimem MiFi M30S PRO API",
+  "pages": [
+    "index",
+    "transport",
+    "authentication",
+    "status",
+    "wifi",
+    "network",
+    "sms-ussd",
+    "firewall",
+    "system",
+    "client-guide"
+  ]
+}

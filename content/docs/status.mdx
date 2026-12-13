@@ -1,0 +1,222 @@
+---
+title: Status and telemetry
+description: Read device status, radio signal, SIM state, connected clients, traffic and battery.
+---
+
+All endpoints on this page are reads (`GET /reqproc/proc_get`) unless stated otherwise. Values are strings.
+
+## Global status: `NORMAL_DATA`
+
+```http
+GET cmd=NORMAL_DATA
+```
+
+One command, no `multi_data`. The device returns a fixed bundle. This is the best single call for a dashboard.
+
+| Group | Fields | Notes |
+|---|---|---|
+| Session | `loginfo` | `"ok"` when logged in |
+| Identity | `tz_version`, `tz_version_type`, `Language`, `set_need_language`, `tz_used_logo_file`, `tz_account_power`, `imei` | The model is the part of `tz_version` before `_`. `imei` is sensitive. |
+| Network | `network_type`, `network_provider`, `sim_plmn`, `sys_submode`, `web_signal`, `signal_bars_num`, `cereg_stat`, `cgreg_stat`, `simcard_roam`, `default_wan_name` | `web_signal` is 0 to 5 bars. `cereg_stat` and `cgreg_stat`: `"1"` home, `"5"` roaming. |
+| Data connection | `ppp_status`, `rj45_state`, `blc_wan_mode`, `blc_wan_auto_mode`, `tz_roam_enable`, `sta_ip_status` | See `ppp_status` values below. |
+| SIM | `modem_main_state`, `pin_status`, `sim_iccid` | `sim_iccid` is sensitive. |
+| Wi-Fi | `wifi_cur_state`, `SSID1`, `AuthMode`, `sta_count`, `m_sta_count`, `MAX_Station_num` | `sta_count` is clients on the main SSID, `m_sta_count` on the guest SSID. |
+| Battery | `battery_exist`, `battery_percentage`, `battery_value`, `battery_charging`, `battery_charge_full`, `charge_type`, `charge_stop`, `power_exist` | `battery_value` is a 0 to 4 level. `charge_type` is `PC` when on USB. |
+| Traffic (session) | `realtime_tx_thrpt`, `realtime_rx_thrpt`, `realtime_tx_bytes`, `realtime_rx_bytes`, `realtime_time` | `""` means 0. The rate unit is probably bytes/s. |
+| Traffic (month) | `monthly_tx_bytes`, `monthly_rx_bytes`, `monthly_time`, `date_month` | Seconds for `*_time`. |
+| Data limit | `data_volume_limit_switch`, `data_volume_limit_unit`, `data_volume_limit_size`, `data_volume_alert_percent` | See [data limit](#data-limit). |
+| SMS | `sms_unread_num`, `sms_dev_unread_num`, `sms_received_flag` | `sms_unread_num` is empty on this firmware. Count unread from the message list instead. |
+| Upgrade | `fota_new_version_state`, `fota_current_upgrade_state`, `tz_upgrade_state`, `need_auto_upgrade` | |
+| Locks | `cellid_is_lock`, `tz_cellid_is_lock`, `tz_lock_imsi_locked` | `"1"` means locked. |
+| Uptime | `online_time` | Seconds |
+
+Example reading of a few fields:
+
+```json
+{
+  "loginfo": "ok",
+  "network_provider": "Safaricom Ethiopia",
+  "web_signal": "4",
+  "ppp_status": "ppp_connected",
+  "wifi_cur_state": "1",
+  "battery_percentage": "90",
+  "charge_type": "PC"
+}
+```
+
+### `ppp_status` values
+
+`ppp_connected`, `ppp_connecting`, `ppp_disconnected`, `ipv6_connected`, `ipv4_ipv6_connected`. A missing value means `ppp_disconnected`.
+
+### `modem_main_state` values
+
+| Value | Meaning |
+|---|---|
+| `modem_init_complete` | SIM ready |
+| `modem_waitpin` | SIM needs a PIN |
+| `modem_waitpuk` | SIM needs a PUK |
+| `modem_sim_undetected`, `modem_undetected` | No SIM or no modem |
+| `modem_imsi_waitnck` | Network-locked SIM |
+| `modem_sim_destroy`, `modem_destroy` | Failed SIM or modem |
+
+Transitional values: `modem_detected`, `modem_sim_state`, `modem_handover`, `modem_imsi_lock`, `modem_online`, `modem_offline`.
+
+## Radio telemetry: `system_status`
+
+```http
+GET cmd=system_status
+```
+
+| Field | Notes |
+|---|---|
+| `platform_version`, `sim_status`, `network_type`, `service_status`, `roam` | `roam` is `Home` when not roaming |
+| `plmn`, `plmn_id` | Operator code. `63602` is Safaricom Ethiopia. |
+| `cell_id`, `phy_cell_id`, `enode_id`, `lte_band` | `phy_cell_id` is the PCI |
+| `rsrp`, `rsrq`, `sinr`, `rssi`, `cqi`, `mcs` | LTE metrics. Units are probably dBm and dB. |
+| `main_antenna`, `sub_antenna`, `only_antenna` | |
+| `dns` | `dns1,dns2`. The value `"fail"` means none. |
+| `wan_ip`, `ipv4_status`, `gateway`, `netmask` | |
+| `total_traffic`, `uplink_traffic`, `downlink_traffic`, `uplink_rate`, `downlink_rate` | `*_rate` is not in the same unit or window as `realtime_*_thrpt` |
+| `online_time`, `networking_duration` | Seconds |
+| `wifi_channel`, `limit_switch`, `tz_lock_current_cellid` | |
+
+Sample values from the capture: band 3, PCI 171, RSRP -75, RSRQ -8, SINR 20.20.
+
+## Information page: `home_get`
+
+```http
+GET cmd=home_get
+```
+
+A superset of `system_status` plus the fields below. An empty string means no data.
+
+| Field | Notes |
+|---|---|
+| `sn`, `imei` | Sensitive. `sn` embeds the IMEI. |
+| `mem_total`, `mem_free`, `mem_cached`, `mem_active` | kB, as strings |
+| `tz_cpu_usage` | For example `"18.47%"` |
+| `eth0_mac`, `cableNum`, `usb_speed`, `hardware_version`, `wan_ipaddr`, `wifi_11n_cap` | `wan_ipaddr` of `0.0.0.0` means none |
+
+When `network_type` is `network_type_limited_service` or `network_type_no_service`, the UI blanks `rsrp`, `rssi` and `sinr`. Do the same, because those values are stale.
+
+## Device identity
+
+Read once at startup:
+
+```http
+GET cmd=tz_version,device_version,real_device_version,build_time,tz_config_file_version,cr_version,hardware_version,platform_version,wifi_chip_type,tz_customer_code,LocalDomain&multi_data=1
+```
+
+Values on the reference device:
+
+| Field | Value |
+|---|---|
+| `tz_customer_code` | `ET0545` (Safaricom Ethiopia build) |
+| `tz_version` | `Kimem MiFi M30S PRO_3.08.19` |
+| `real_device_version` | `M30SPRO_3.08.20` |
+| `hardware_version` | `MBV1.0` |
+| `wifi_chip_type` | `AIC_8800DW` (2.4 GHz only) |
+| `MAX_Station_num` | `8` |
+| `tz_lock_plmn_state` / `tz_lock_plmn_list` | `yes` / `63602,20404`: operator-locked |
+
+## SIM and PIN state
+
+```http
+GET cmd=pinnumber,pin_status,puknumber,modem_main_state,auto_simpin,sim_plmn,tz_lock_plmn_list,tz_lock_plmn_state,use_lock_plmn_pwd,tz_plmn_is_lock&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `pinnumber` | Remaining PIN attempts (3 on the reference device) |
+| `puknumber` | Remaining PUK attempts (10) |
+| `pin_status` | `"0"` means PIN lock is disabled |
+| `auto_simpin` | Auto-enter PIN flag |
+| `tz_lock_plmn_state`, `use_lock_plmn_pwd`, `tz_plmn_is_lock` | Operator lock. When all are `yes`, `yes` and `1`, the UI routes to `/operator_lock`. |
+
+This bundle is called before login by the stock UI, so it is at least partly readable without a session.
+
+## Connected devices
+
+### Wi-Fi clients
+
+```http
+GET cmd=station_list
+```
+```json
+{ "station_list": [
+  { "ssid_index": "1", "mac_addr": "AA:BB:CC:DD:EE:FF", "hostname": "", "ip_addr": "192.168.0.100",
+    "ipv6": "", "connect_time": "--", "dev_type": "wifi", "ip_type": "DHCP" }
+] }
+```
+
+`ssid_index` of `"1"` is the main SSID, and `n` greater than 1 is SSID(n-1). An empty `hostname` means unknown.
+
+### Wired and USB clients
+
+```http
+GET cmd=lan_station_list
+```
+```json
+{ "lan_station_list": [ { "mac_addr": "...", "hostname": "...", "ip": "...", "ipv6": "..." } ] }
+```
+
+### Per-client signal
+
+```http
+GET cmd=wifi_info_0,wifi_info_1,wifi_info_2&multi_data=1
+```
+
+Request `wifi_info_0` up to `wifi_info_N` (the UI asks for 32). Each non-empty value is a string such as `hwaddr:AA:BB:CC:DD:EE:FF tx_rate:144 rx_rate:130 rssi:-55`. Match it to `station_list` by MAC address, case-insensitively. `rssi` is in dBm. The rate unit is not confirmed.
+
+### User-assigned names
+
+```http
+GET cmd=hostNameList
+```
+```json
+{ "devices": [] }
+```
+
+The key is `devices` (the code expects `hostNameList`, but the device returns `devices`). Entries are `{ "mac", "hostname" }` and override `station_list.hostname`. To rename a client, see [Wi-Fi](/docs/wifi#rename-a-client).
+
+## Traffic statistics
+
+```http
+GET cmd=rx_since_restore,tx_since_restore,total_since_restore,realtime_rx_bytes,realtime_tx_bytes,flux_total_flow_when_power_on&multi_data=1
+```
+
+Byte counters are integer strings. Use `BigInt` or `Number`. Counters reset on reboot, month rollover or manual clear, so treat a decrease as a reset, not as negative usage.
+
+On the reference device `use_flow_day0` to `use_flow_day6` and `month_use` are empty. Only `monthly_*` is populated.
+
+### Data limit
+
+```http
+GET cmd=data_volume_limit_switch,data_volume_limit_unit,data_volume_limit_size,data_volume_alert_percent,monthly_tx_bytes,monthly_rx_bytes,monthly_time,flow_rate_limit_switch,flow_rate_limit_up,flow_rate_limit_down&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `data_volume_limit_switch` | `"1"` limit is on |
+| `data_volume_limit_unit` | `data` or `time` |
+| `data_volume_limit_size` | For `data`: `"a_b"` means a x b x 1024 x 1024 bytes (so `10_1024` is 10 GiB). For `time`: hours. |
+| `data_volume_alert_percent` | Warning threshold in percent |
+
+## Capability flags
+
+```http
+GET cmd=tz_customer_code,tz_account_power,need_support_ussd,need_support_pb,first_login,is_user_password_default,Main_PLMN,sim_slot_mode,sim_in_use,wifi_2g5g_select,tz_hardware_version,tz_ability_supported_wps,hide_all_wifi_settings&multi_data=1
+```
+
+The device also exposes feature-visibility bitmaps:
+
+```http
+GET cmd=tz_web_page_hide,tz_web_user_hide&multi_data=1
+GET cmd=tz_web_special_func&multi_data=1
+```
+
+The values are hex strings. To decode them, convert each hex digit to 4 bits, join the bits, and reverse the string. Bit `i` set to 1 hides feature `i`. The bit-to-feature table is in the web UI's config module and is not reproduced here. These flags are not fully reliable: on the reference device `hide_all_wifi_settings` is `"1"` yet the Wi-Fi pages still work.
+
+## Which reads work without login
+
+Only these were called by the stock UI before login: `NORMAL_DATA`, the SIM/PIN bundle, `get_random_login` and `get_token_identity`. Whether other reads work without a session was not tested.

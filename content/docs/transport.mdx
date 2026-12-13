@@ -1,0 +1,149 @@
+---
+title: Transport
+description: Request and response format, required headers, and the quirks of the device web server.
+---
+
+## Base URL
+
+All calls go to `http://192.168.0.1` (the LAN address; `LocalDomain` is `mysafaricommifi.com`). There is no HTTPS.
+
+| Purpose | Method | Path |
+|---|---|---|
+| Read | `GET` | `/reqproc/proc_get` |
+| Write | `POST` | `/reqproc/proc_post` |
+
+## Reads
+
+`GET /reqproc/proc_get` with these query parameters:
+
+| Parameter | Required | Value |
+|---|---|---|
+| `cmd` | yes | One command name, or a comma-separated list of field names |
+| `multi_data` | when `cmd` is a list | `1` |
+| `isTest` | yes | `false` |
+| `uniquelogincredentials` | after login | The session value from [login](/docs/authentication) |
+| `_` | optional | `Date.now()` cache-buster. The UI adds it for network scans, ping and syslog. |
+| other | per command | For example `page`, `data_per_page`, `mem_store` for SMS |
+
+```http
+GET /reqproc/proc_get?cmd=lan_ipaddr,lan_netmask,dhcpEnabled&multi_data=1&isTest=false&uniquelogincredentials=SESSION HTTP/1.1
+Host: 192.168.0.1
+```
+
+```json
+{ "lan_ipaddr": "192.168.0.1", "lan_netmask": "255.255.255.0", "dhcpEnabled": "1" }
+```
+
+Rules for reading responses:
+
+- The response is a flat JSON object keyed by the field names you asked for.
+- Every value is a string. Compare with `"1"`, not `1`.
+- Unset values come back as `""`. Treat them as unset, not as `0`, unless the field's documentation gives a default.
+- Some commands return nested JSON, for example `station_list`, `sms_data_total` and `pbm_data_*`.
+- The `Content-Type` is `text/html` even though the body is JSON. Parse the body yourself.
+- Because it is a key-value store, you can request any subset of fields, not only the groups the UI uses.
+
+<a id="writes"></a>
+
+## Writes
+
+`POST /reqproc/proc_post` with a URL-encoded form body.
+
+```http
+POST /reqproc/proc_post HTTP/1.1
+Host: 192.168.0.1
+Content-Type: application/x-www-form-urlencoded;charset=UTF-8
+X-Requested-With: XMLHttpRequest
+Origin: http://192.168.0.1
+Referer: http://192.168.0.1/index.html
+
+isTest=false&uniquelogincredentials=SESSION&goformId=REBOOT_DEVICE
+```
+
+The body is built in this order:
+
+1. `isTest=false`
+2. `uniquelogincredentials=SESSION`. Before login the value is the literal text `null`.
+3. `goformId=ACTION` followed by the action's own fields.
+4. `CSRFToken=...`. On this firmware the token endpoint returns an empty value, so the stock UI sends no token. See [CSRF](/docs/authentication#csrf).
+
+### Responses
+
+Most actions return one of:
+
+```json
+{ "result": "success" }
+```
+```json
+{ "result": "failure" }
+```
+
+Other `result` values:
+
+| Value | Where |
+|---|---|
+| `"0"` | `LOGIN` success (a string, not a number) |
+| `"processing"` | `SNTP`, time sync still running |
+| `"unroam"` | `CONNECT_NETWORK`, roaming is not allowed |
+| `"failure"` | Also used by polling reads when there is no data yet |
+
+A few POST actions are really **reads** and return data: `GET_STATUS_ROUTE`, `tz_get_all_scanning`, `tz_get_flow`, `TZ_READ_SYSTEM_INFO`, `MONITOR_GETTINGS`, `TZ_PIN_WSC_CONFIGURED`, `check_information_log`.
+
+## Required headers
+
+| Header | Requirement |
+|---|---|
+| `User-Agent` | **Required.** Use a full browser string. curl's default is dropped, and very short strings (`Mozilla/5.0 Chrome/130`) were dropped too. |
+| `Referer: http://192.168.0.1/index.html` | Send it. The device may not check it, but the stock UI always does. |
+| `X-Requested-With: XMLHttpRequest` | Send it on POSTs. |
+| `Content-Type` | `application/x-www-form-urlencoded;charset=UTF-8` on POSTs. |
+
+A working User-Agent:
+
+```text
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36
+```
+
+## Timeouts
+
+| Action | Timeout |
+|---|---|
+| Default | 10 s |
+| `ENTER_PIN`, `ENTER_PUK` | 100 s |
+| `tcpdump_upload` | 40 s |
+
+## Device quirks
+
+<Accordions>
+<Accordion title="Empty reply with no HTTP status">
+The server closes the TCP connection when it dislikes the User-Agent. It also occasionally drops a request while busy and recovers after about 20 seconds. Retry with backoff (2 s, 4 s, 8 s, max 30 s).
+</Accordion>
+<Accordion title="No cookies">
+No response sets a cookie, and no request needs one. The session is the `uniquelogincredentials` value only.
+</Accordion>
+<Accordion title="Writes also work as GET">
+The device executed `GET /reqproc/proc_post?goformId=...` and returned a normal result, so any action may be callable by GET. Never build a `proc_post` URL from untrusted input.
+</Accordion>
+<Accordion title="Writes that look like reads">
+These `cmd` values on `proc_get` change state: `set_ddos_status`, `logs_level`, `tz_tcpdump`, `set_token`, `network_tools`, `cmd_sysmex_syslog_delete`, `cmd_sysmex_syslog_export`, `tz_save_user_info`, `tz_save_iptables`. Treat them as writes in your client.
+</Accordion>
+<Accordion title="Spelling is part of the API">
+Field and action names contain typos that you must send exactly: `advacend_settings`, `FIREWALL_SWTICH`, `ADD_IP_PORT_FILETER_V4V6`, `EDIT_IP_PORT_FILETER_V4V6`, `DEL_IP_PORT_FILETER_V4V6`.
+</Accordion>
+<Accordion title="The same goformId does several jobs">
+`SET_WIFI_INFO` is the Wi-Fi switch and the Wi-Fi advanced settings. `ENABLE_PIN` both enables and changes the PIN. `ADD_PORT_MAP` doubles as the port map enable switch. The fields you send decide which job it does.
+</Accordion>
+<Accordion title="The notCallback field">
+Some actions (SMS, phonebook, connect/disconnect, USSD) include `notCallback=true`. Its meaning on the device is unknown. Send it where this documentation shows it.
+</Accordion>
+<Accordion title="CORS">
+It is unknown whether the device sends CORS headers. Assume a browser app on another origin is blocked and use a native or Node client, or a same-host proxy.
+</Accordion>
+</Accordions>
+
+## Checking results
+
+The stock UI treats any truthy response as success and swallows network errors, so it sometimes reports success when nothing happened. Your client should:
+
+1. Check `result === "success"` explicitly.
+2. Re-read the affected fields after every write. The device is the source of truth.

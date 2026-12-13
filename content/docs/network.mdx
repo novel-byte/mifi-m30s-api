@@ -1,0 +1,229 @@
+---
+title: Network
+description: LAN and DHCP, static IP, mobile data connection, APN profiles, network selection, roaming, cell locking and sleep settings.
+---
+
+## Mobile data connection
+
+### Connect and disconnect
+
+| goformId | Fields | Risk | Status |
+|---|---|---|---|
+| `CONNECT_NETWORK` | `disconnect_internet=0`, `notCallback=true` | Low | Verified |
+| `DISCONNECT_NETWORK` | `disconnect_internet=1`, `notCallback=true` | Medium (drops WAN) | Verified |
+
+`CONNECT_NETWORK` returns `result: "unroam"` when roaming is not allowed. After either call, poll `ppp_status` once per second, for at most 30 seconds, until it reads `ppp_connected` or `ppp_disconnected`.
+
+### Bearer preference
+
+Read `net_select` (see below). Write:
+
+| goformId | Field | Risk | Status |
+|---|---|---|---|
+| `SET_BEARER_PREFERENCE` | `BearerPreference` | Medium | Verified |
+
+| `BearerPreference` | Meaning |
+|---|---|
+| `NETWORK_auto` | Automatic |
+| `Only_LTE` | 4G only |
+| `Only_LTE_TDD` | 4G TDD only (when `is_show_4g_tdd_select` is `yes`) |
+| `TD_W` | 3G only |
+| `TD_W_LTE` | 4G and 3G |
+| `Only_GSM` | 2G only (when `is_show_2g_select` is `yes`) |
+
+A wrong choice can leave you with no coverage, for example 2G only on an LTE-only network.
+
+## Network selection
+
+```http
+GET cmd=current_network_mode,m_netselect_save,net_select_mode,m_netselect_contents,net_select,ppp_status,modem_main_state,tz_close_gms,mtu,tz_roam_enable,is_show_2g_select,is_show_4g_tdd_select&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `net_select` | Current bearer preference (table above) |
+| `net_select_mode` (fallback `m_netselect_save`) | `auto_select` or `manual_select`. Default `auto_select`. |
+| `m_netselect_contents` | Last manual scan result |
+| `current_network_mode` | Current radio technology (values not documented) |
+| `tz_roam_enable` | Data roaming switch |
+| `mtu` | WAN MTU |
+
+### Manual scan and registration
+
+1. `POST goformId=SCAN_NETWORK`. Risk: **Medium**. The stock UI disconnects data first if `ppp_status` is `ppp_connected` and asks the user.
+2. Poll `GET cmd=m_netselect_status&_=TIMESTAMP` once per second until the value is no longer `manual_selecting`. The UI gives up after 120 polls.
+3. Read `GET cmd=m_netselect_contents`.
+4. To register on a network: `POST goformId=SET_NETWORK` with `NetworkNumber` (numeric PLMN), `Rat` (`0` 2G, `2` 3G, `7` 4G) and `nSubrat` (the sub-act value or empty). Risk: **High**.
+5. Poll `GET cmd=m_netselect_result` each second, up to 120 times. `manual_success` and `manual_fail` are the end states.
+
+Scan result format: records separated by `;`, each `state,"shortName",numeric,rat[,subAct]`. A missing fifth field is `NON`.
+
+| `state` | Meaning |
+|---|---|
+| `0` | Unknown |
+| `1` | Available |
+| `2` | Current |
+| `3` | Forbidden |
+
+Choosing a forbidden network leaves you without service until you set the mode back to automatic. The reference device is also **operator-locked** to PLMNs `63602` and `20404`, so other networks will be refused.
+
+## APN profiles
+
+### Read
+
+```http
+GET cmd=APN_config0,APN_config1,APN_config2,ipv6_APN_config0,apn_mode,apn_index,Current_index,apn_auto_config,pdp_type,wan_apn,ppp_auth_mode,ppp_username,dns_mode,main_nat,apn_num_preset&multi_data=1
+```
+
+The UI requests `APN_config0` to `APN_config19` (and the IPv6 equivalents). Each `APN_configN` is a record with fields separated by the text `($)`.
+
+| Position | Field | Example |
+|---|---|---|
+| 0 | Profile name | `safaricom` |
+| 1 | APN | `safaricom` |
+| 2 | `apn_select` | `manual` |
+| 3 | `wan_dial` | `*99#` |
+| 4 | Auth mode (`none`, `pap`, `chap`) | empty |
+| 5 | Username | empty |
+| 6 | Password (**secret**) | empty |
+| 7 | PDP type (`IP`, `IPv6`, `IPv4v6`) | `IPv4v6` |
+| 8 | `pdp_select` | `auto` |
+| 9 | `pdp_addr` | empty |
+| 10 | DNS mode | `auto` |
+| 11, 12 | DNS 1, DNS 2 | empty |
+| 13 | Unknown | empty |
+
+`apn_mode` is `auto` or `manual`. `apn_auto_config` holds the operator presets (records joined with `||`). `Current_index` and `apn_index` show the selected profile. The device allows up to 10 user APNs.
+
+The reference device: APN `safaricom`, PDP `IPv4v6`, no authentication, `apn_mode=manual`, index 0.
+
+### Write: `APN_PROC_EX`
+
+Risk: **High**. A wrong APN means no mobile data. Status: **Code only**.
+
+All variants use `goformId=APN_PROC_EX` and an `apn_action`.
+
+**Save a profile** (`apn_action=save`):
+
+| Field | Value |
+|---|---|
+| `apn_mode` | `manual` |
+| `profile_name` | Profile name |
+| `wan_dial` | `*99#` (URL-encode as `*99%23`) |
+| `apn_select` | `manual` |
+| `pdp_type` | `IP`, `IPv6` or `IPv4v6` |
+| `pdp_select` | `auto` |
+| `pdp_addr` | empty |
+| `index` | Profile index |
+| `main_nat` | `0` |
+| `wan_apn`, `ppp_auth_mode`, `ppp_username`, `ppp_passwd` | IPv4 settings |
+| `dns_mode`, `prefer_dns_manual`, `standby_dns_manual` | `auto` and empty values |
+| `ipv6_wan_apn`, `ipv6_ppp_auth_mode`, `ipv6_ppp_username`, `ipv6_ppp_passwd`, `ipv6_dns_mode`, ... | IPv6 settings, sent according to the PDP type |
+
+```http
+goformId=APN_PROC_EX&apn_action=save&apn_mode=manual&profile_name=safaricom&wan_dial=*99%23&apn_select=manual&pdp_type=IP&pdp_select=auto&pdp_addr=&index=0&main_nat=0&wan_apn=safaricom&ppp_auth_mode=none&ppp_username=&ppp_passwd=&dns_mode=auto&prefer_dns_manual=
+```
+
+**Set default** (`apn_action=set_default`): `apn_mode`, `set_default_flag=1`, `pdp_type`, `index`, `main_nat`.
+
+**Delete** (`apn_action=delete`): `apn_mode=manual`, `index`, `main_nat`. Risk: Medium.
+
+## Roaming
+
+Confirmed on the reference device:
+
+```http
+GET cmd=tz_roam_state&multi_data=1
+```
+
+Returns `{"tz_roam_state":"0"}`. Write: `CONNECTION_IN_ROAMING` with the field `tz_roam_state`. Risk: Medium (roaming charges). Status: **Code only** for the write.
+
+An alternate switch, `tz_roam_enable` with write `MOBILE_DATA_SETTINGS`, also exists in the code. It is the data-roaming flag in `NORMAL_DATA`. Test which one your firmware honours.
+
+## Cell locking
+
+Confirmed on the reference device (frequency and PCI lock):
+
+```http
+GET cmd=nv_arfcn,nv_pci,actionlte,cellParaIdlte,uarfcnlte,CellLockSet&multi_data=1
+```
+
+```json
+{ "nv_arfcn": "1900", "nv_pci": "171", "actionlte": "0" }
+```
+
+Write: `LOCK_FREQUENCY` with `actionlte`, `uarfcnlte`, `cellParaIdlte` and `multi_data=1`. Risk: **High**, because locking to a cell that disappears leaves you without service. Status: **Code only**.
+
+The code also contains a cell-ID list lock (`LOCK_CELL_LIST`, `UNLOCK_CELL_LIST`, `MANUAL_ADD_CELLID`), which the live device does not use.
+
+## Sleep and power
+
+```http
+GET cmd=dormancy_support_enable,workstate_wait_time,tz_lightoff_time,dormancy_when_low_flux,mins_of_flux_count,low_flux_limit,flux_startTime,flux_endTime,gui_lcd_dormancy_time&multi_data=1
+```
+
+Reference values: `workstate_wait_time` 300, `tz_lightoff_time` 60, `gui_lcd_dormancy_time` 60 (seconds, probably). Write: `GOFORM_DORMANCY_TIME`, with the page's fields. Risk: Low. Status: **Partial**, because field names are not fully visible.
+
+## LAN and DHCP
+
+### Read
+
+```http
+GET cmd=lan_ipaddr,lan_netmask,mac_address,dhcpEnabled,dhcpStart,dhcpEnd,dhcpLease_hour,dhcpDns,dhcpDns2,LocalDomain,wan_ipaddr&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `lan_ipaddr`, `lan_netmask` | Device LAN address (`192.168.0.1`) |
+| `dhcpEnabled` | `"1"` DHCP server on |
+| `dhcpStart`, `dhcpEnd` | Pool range |
+| `dhcpLease_hour` | Lease in **hours** |
+| `dhcpDns`, `dhcpDns2` | DNS handed to clients |
+| `LocalDomain` | Local hostname (`mysafaricommifi.com`) |
+
+Second and third LAN pools use `va0_*` and `va1_*` fields (`va0_ipaddr`, `va0_dhcpStart`, `va0_dhcpLease`, and so on). Their leases are in **seconds**.
+
+### Write: `DHCP_SETTING`
+
+Risk: **High**. Changing `lanIp` moves the device off `192.168.0.1`, so you lose access at the old address. Status: **Verified**.
+
+| Field | Value |
+|---|---|
+| `goformId` | `DHCP_SETTING` |
+| `lanIp`, `lanNetmask` | LAN address |
+| `lanDhcpType` | `SERVER` or `DISABLE` |
+| `dhcpStart`, `dhcpEnd`, `dhcpDns`, `dhcp2_Dns`, `dhcp2_Enabled`, `dhcpLease` | Only when `SERVER`. `dhcpLease` is in hours. |
+| `dhcp_reboot_flag` | `1` |
+
+The stock UI always reports success because of a bug in its success check. Re-read the fields to verify. Pools 2 and 3 use `DHCP_SETTING1` and `DHCP_SETTING2` with `va0_dhcp2_*` and `va1_dhcp2_*` fields and a lease in seconds.
+
+## Static IP (DHCP reservations)
+
+```http
+GET cmd=staticIPEnable,tz_static_mac_0,tz_static_ip_0,tz_static_mac_1,tz_static_ip_1,lan_ipaddr&multi_data=1
+```
+
+There are 20 slots (`tz_static_mac_0` to `tz_static_mac_19`, and the same for `tz_static_ip_`). A slot is in use when both its IP and MAC are non-empty.
+
+Write: `STATIC_IP` with `staticIPEnable` and the `tz_static_ip_N` / `tz_static_mac_N` of each edited slot. Use `AA:BB:CC:DD:EE:FF` format for MACs. Deleting a slot probably means sending empty strings, which is unconfirmed. Risk: Medium. Status: **Code only**.
+
+## Static routes
+
+```http
+POST goformId=GET_STATUS_ROUTE
+```
+
+This POST is a read. With no routes it returns `{}`. For each key, `key.slice(11)` is the route index and the value is `interface,ipAddress,netmask,gateway,status`. The 11-character key prefix was not observed.
+
+Write: `SET_STATUS_ROUTE` with `interface`, `ipAddress`, `netmask`, `gateway`, `status`, `routeMode` (`delRoute` to delete) and `routeIndex`. Risk: Medium. Status: **Code only**.
+
+## Dynamic DNS
+
+```http
+GET cmd=DDNS_Enable,DDNS_Mode,DDNSProvider,DDNSAccount,DDNSPassword,DDNS,DDNS_Hash_Value&multi_data=1
+GET cmd=getddns_status&_=TIMESTAMP
+```
+
+`DDNSPassword` is a secret. `getddns_status` values: `0`, `7`, `8` registered; `1` invalid domain; `2` bad user or password; `4` unknown error; `5` domain error; `6` server blocked; `-1` not registered; anything else means registering.
+
+Write: `DDNS` with the read fields above. Risk: Low. Status: **Partial**.
