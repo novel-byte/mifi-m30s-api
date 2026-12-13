@@ -1,0 +1,203 @@
+---
+title: Client guide
+description: A working TypeScript client, polling advice, error handling and safety rules.
+---
+
+## TypeScript client
+
+This client logs in, reads, writes and logs out. It uses Node 18 or newer (`fetch`, `AbortSignal.timeout`).
+
+```ts
+import { createHash, randomBytes } from "node:crypto";
+
+type Dict = Record<string, string>;
+type PostResult = { result?: string | number; [k: string]: unknown };
+
+const sha256Hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+export class MifiError extends Error {}
+export class MifiLockedError extends MifiError {
+  constructor(public seconds: number) { super(`login locked for ${seconds}s`); }
+}
+
+export class MifiClient {
+  private session: string | null = null;
+  constructor(private base = "http://192.168.0.1") {}
+
+  private headers() {
+    return {
+      // Required. The device drops requests with curl's or other short User-Agents.
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+      "X-Requested-With": "XMLHttpRequest",
+      Referer: `${this.base}/index.html`,
+    };
+  }
+
+  async get<T = Dict>(cmd: string | string[], extra: Dict = {}, timeoutMs = 10_000): Promise<T> {
+    const list = Array.isArray(cmd) ? cmd.join(",") : cmd;
+    const q = new URLSearchParams({
+      cmd: list,
+      ...(list.includes(",") ? { multi_data: "1" } : {}),
+      ...extra,
+      isTest: "false",
+    });
+    if (this.session) q.set("uniquelogincredentials", this.session);
+    const r = await fetch(`${this.base}/reqproc/proc_get?${q}`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) throw new MifiError(`HTTP ${r.status}`);
+    return JSON.parse(await r.text()) as T; // Content-Type is text/html, so parse manually
+  }
+
+  async post(goformId: string, fields: Record<string, string | number | boolean> = {}, timeoutMs = 10_000): Promise<PostResult> {
+    // The stock UI fetches a CSRF seed first. On firmware 3.08.19 it is always empty.
+    const seed = await this.get<Dict>("get_token_identity");
+    const token = seed.token || seed.get_token_identity;
+
+    const body = new URLSearchParams();
+    body.set("isTest", "false");
+    body.set("uniquelogincredentials", String(this.session)); // the text "null" before login
+    body.set("goformId", goformId);
+    for (const [k, v] of Object.entries(fields)) body.set(k, String(v));
+    if (token) body.set("CSRFToken", sha256Hex(token));
+
+    const r = await fetch(`${this.base}/reqproc/proc_post`, {
+      method: "POST",
+      headers: { ...this.headers(), "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) throw new MifiError(`HTTP ${r.status}`);
+    return JSON.parse(await r.text()) as PostResult;
+  }
+
+  async login(username: string, password: string) {
+    const lock = await this.get(["psw_fail_num_str", "login_lock_time"]);
+    if (lock.psw_fail_num_str === "0" && lock.login_lock_time !== "-1")
+      throw new MifiLockedError(Number(lock.login_lock_time || 300));
+
+    const { random_login } = await this.get<{ random_login: string }>("get_random_login");
+    const res = await this.post("LOGIN", {
+      username: b64(username),
+      password: b64(sha256Hex(random_login + password)),
+      unique_login_credentials: randomBytes(64).toString("hex"),
+    });
+    if (String(res.result) !== "0" || typeof res.unique_login_credentials !== "string")
+      throw new MifiError("login failed");
+    this.session = res.unique_login_credentials;
+    return { power: res.power as string | undefined };
+  }
+
+  async logout() {
+    const r = await this.post("LOGOUT");
+    this.session = null;
+    return r.result === "success";
+  }
+}
+```
+
+### Example use
+
+```ts
+const mifi = new MifiClient();
+await mifi.login("admin", process.env.MIFI_PASSWORD!);
+
+const s = await mifi.get("NORMAL_DATA");
+console.log(s.network_provider, s.web_signal, s.ppp_status, s.battery_percentage);
+
+const radio = await mifi.get("system_status");
+console.log("RSRP", radio.rsrp, "SINR", radio.sinr, "band", radio.lte_band);
+
+await mifi.logout();
+```
+
+### Add a URL filter entry safely
+
+```ts
+async function blockDomain(mifi: MifiClient, domain: string) {
+  if (domain.length > 32) throw new Error("max 32 characters");
+  const before = await mifi.get("websURLFilters");
+  const list = before.websURLFilters ? before.websURLFilters.split(";") : [];
+  if (list.length >= 10) throw new Error("max 10 entries");
+  if (list.includes(domain)) return;
+
+  const res = await mifi.post("URL_FILTER_ADD", { addURLFilter: domain });
+  if (res.result !== "success") throw new Error("device rejected the entry");
+
+  const after = await mifi.get("websURLFilters");        // always re-read
+  if (!after.websURLFilters.split(";").includes(domain)) throw new Error("entry not stored");
+}
+```
+
+## Polling
+
+The stock UI makes 7 to 10 requests every 10 seconds. Do less.
+
+| Data | Suggested strategy |
+|---|---|
+| Session and core status (`NORMAL_DATA`) | Every 10 to 15 s while visible, 60 s in the background. Treat `loginfo !== "ok"` as a re-login. |
+| Radio (`system_status`) | Every 5 to 10 s, only while a signal screen is open |
+| Clients (`station_list`, `wifi_info_*`) | On demand, or every 15 s on the clients screen |
+| SMS list | On screen open, or when the unread count changes. Do not fetch 100 messages every 10 s. |
+| Settings (Wi-Fi, DHCP, APN, firewall, time) | Read on screen open, and again after every write |
+
+Long jobs poll every second with a hard cap:
+
+| Job | Cap |
+|---|---|
+| Network scan, manual registration | 120 s |
+| Connect, disconnect | 30 s |
+| PIN or PUK request | 100 s timeout |
+| USSD | Until a terminal `ussd_write_flag` |
+| Phonebook write | Until `pbm_write_flag` is final |
+| Time sync | Until `syn_done` is `1` or `0` |
+
+Send POSTs one at a time. Each POST fetches a token first, and parallel requests might invalidate each other (unconfirmed).
+
+## Error handling
+
+1. On an HTTP error, timeout or empty reply, mark the device offline and retry with backoff: 2 s, 4 s, 8 s, up to 30 s.
+2. If `loginfo` is not `"ok"`, stop polling and log in again once. Prompt the user if that fails.
+3. If a POST returns anything other than `result: "success"`, report failure, then re-read the affected settings.
+4. Check the lockout fields before every login. Never retry a failed password automatically.
+5. Treat `""` as unset.
+6. Wi-Fi and LAN changes can restart services. Expect 5 to 30 seconds without a reply and a lost session, then log in again.
+7. A second login (for example from the stock UI) might invalidate your session. Whether it does was not tested, so handle an unexpected logout.
+
+## Safety
+
+<Callout type="warn">
+The device holds the only copy of its state, and several writes can lock you out of it.
+</Callout>
+
+- **Read-only by default.** Put writes behind an explicit edit mode. For High and Critical actions, require a typed confirmation that names the consequence, such as "Your phone will disconnect from Wi-Fi".
+- **Self-lockout guards.**
+  - MAC filter: never exclude your own IP or MAC (`user_ip_addr`, `client_mac_address`). Maximum 10 entries.
+  - Wi-Fi off, SSID or password change over Wi-Fi: warn that the connection will drop, then wait and rejoin.
+  - LAN IP change: show the new address and expect a reboot.
+  - PIN and PUK: show remaining attempts and refuse at one remaining without a second confirmation.
+  - Manual network selection: always offer a way back to automatic.
+- **Secrets.** These reads return secrets in clear text or Base64: `WPAPSK1`, `WPAPSK1_encode`, `ppp_passwd`, the password field of `APN_config*`, `DDNSPassword`, `imei`, `imsi`, `msisdn`, `sim_iccid`, `ziccid`, `sn`. Do not log them. Mask them in the UI until the user asks to see them.
+- **Do not build proc_post URLs from user input.** The device accepts actions sent as GET, so a crafted `goformId` in a URL is enough to trigger a write.
+- **Leave out of version 1:** firmware upgrade and factory reset.
+- **Test unverified endpoints first.** Anything labelled **Code only**, **Partial** or **Unverified** should sit behind a feature flag until you confirm the request on your firmware.
+
+## Hardening your device
+
+1. **Change the default admin password.** The device accepts actions sent as GET requests and sends no CSRF token, so a malicious web page opened on a connected machine could in principle change router settings.
+2. **Do not share raw status responses.** `NORMAL_DATA` and `home_get` include the IMEI, and `sn` contains it.
+3. **Treat saved Wi-Fi reads as secrets.** `WPAPSK1` returns the Wi-Fi password in clear text to any authenticated client.
+
+## Known unknowns
+
+These were not determined and need a test on your device if your code depends on them:
+
+- Device-side session lifetime, and whether a second login ends the first.
+- `LOGIN` failure codes and the meaning of `power` values other than `3`.
+- Whether the device checks `Referer`, `Origin` or CORS.
+- The `USSD_operator` values for send and reply.
+- Units of `realtime_*_thrpt`, per-client rates and flash usage.
+- Which API the Wi-Fi switch, Wi-Fi advanced and System Upgrade pages use.
+- Whether logged-out clients can read anything beyond the pre-login calls.

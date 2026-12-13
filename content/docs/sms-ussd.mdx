@@ -1,0 +1,188 @@
+---
+title: SMS, USSD and phonebook
+description: Read and send SMS, run USSD sessions and manage contacts.
+---
+
+## Text encoding
+
+SMS and phonebook text is sent and returned as **UCS-2 big-endian hex**: four hex characters per UTF-16 code unit. `"Hi"` is `00480069`.
+
+```ts
+export function encodeUcs2Hex(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++)
+    out += text.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0");
+  return out;
+}
+
+export function decodeUcs2Hex(hex: string): string {
+  return (hex.match(/[0-9A-Fa-f]{4}/g) ?? [])
+    .filter(u => u !== "0000" && u !== "0009")
+    .map(u => String.fromCharCode(parseInt(u, 16)))
+    .join("")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
+}
+```
+
+The stock UI drops `0000` and `0009` units when decoding and converts `&#NNNNN;` entities into characters. How the device expects emoji (characters outside the Basic Multilingual Plane) to be encoded was not confirmed.
+
+## Read messages
+
+```http
+GET cmd=sms_data_total&page=0&data_per_page=100&mem_store=1&tags=10&order_by=order%20by%20id%20asc
+```
+
+| Parameter | Meaning |
+|---|---|
+| `page` | 0-based page |
+| `data_per_page` | Page size (the UI uses 100) |
+| `mem_store` | `1` device storage (used by the UI), `0` SIM (unconfirmed) |
+| `tags` | `10` returns all (unconfirmed for other values) |
+| `order_by` | A literal SQL fragment such as `order by id asc` or `order by id desc` |
+
+```json
+{ "messages": [
+  { "id": "12", "number": "+2519XXXXXXXX", "content": "00480069", "date": "25,01,31,14,05,09,+12",
+    "tag": "0", "draft_group_id": "" }
+] }
+```
+
+| Field | Meaning |
+|---|---|
+| `content` | UCS-2 hex text |
+| `date` | `YY,MM,DD,hh,mm,ss,tz`. Prefix the year with `20`. The last part is in **quarter-hours**, so `+12` is UTC+3. |
+| `tag` | `"1"` unread, `"0"` read. Sent and draft values were not observed. |
+| `received_all_concat_sms` | `"0"` means a multipart message is incomplete. Not present on this firmware, so absent means complete. |
+
+### Storage and settings
+
+```http
+GET cmd=sms_capacity_info
+GET cmd=sms_parameter_info
+```
+
+`sms_capacity_info` returns `sms_nv_total` (100), `sms_sim_total` (30), `sms_nv_rev_total`, `sms_nv_send_total`, `sms_nv_draftbox_total`, `sms_sim_rev_total`, `sms_sim_send_total` and `sms_sim_draftbox_total`.
+
+`sms_parameter_info` returns:
+
+| Field | Meaning |
+|---|---|
+| `sms_para_sca` | SMS centre number |
+| `sms_para_mem_store`, `default_store` | Storage (`nv` on this device) |
+| `sms_para_status_report` | Delivery report flag |
+| `sms_para_validity_period` | `143` 12 hours, `167` 1 day, `173` 1 week, `244` or `255` maximum |
+| `sendfail_retry`, `outdate_delete` | Retry and cleanup flags |
+
+### Unread count
+
+`sms_unread_num` is empty on this firmware. Count messages with `tag == "1"` from the list instead.
+
+## Send, save and delete
+
+All SMS writes include `notCallback=true`.
+
+### `SEND_SMS`
+
+Risk: **Medium** (costs money). Status: **Code only**.
+
+| Field | Value |
+|---|---|
+| `goformId` | `SEND_SMS` |
+| `Number` | Recipient |
+| `sms_time` | `YY;MM;DD;hh;mm;ss;+H`, local time and offset, for example `25;01;31;14;05;09;+3` |
+| `MessageBody` | UCS-2 hex of the text |
+| `ID` | Message ID. The value for a new message is unconfirmed (`-1` on similar firmware). |
+| `encode_type` | `GSM7_default` if every character is in the GSM 7-bit table, otherwise `UNICODE` |
+| `notCallback` | `true` |
+
+The stock UI refuses to send a message that contains an emoji while `encode_type` is `GSM7_default`.
+
+To check completion, poll `GET cmd=sms_cmd_status_info&sms_cmd=N`. It returns `sms_cmd_status_result`: `"1"` in progress, `"2"` failed, `"3"` succeeded. The `sms_cmd` code for each operation is not known.
+
+### Other SMS actions
+
+| goformId | Fields | Risk |
+|---|---|---|
+| `SAVE_SMS` | `SMSNumber` (numbers joined with `;`, trailing `;`), `sms_time`, `SMSMessage` (UCS-2 hex), `draft_group_id`, `Index`, `encode_type`, `notCallback=true` | Low |
+| `DELETE_SMS` | `msg_id` (`id1;id2;`), `notCallback=true`. Cannot be undone. | Medium |
+| `SET_MSG_READ` | `msg_id` (`id1;id2;`), `tag=0` | Low |
+| `SET_MESSAGE_CENTER` | `MessageCenter`, `status_save` (delivery report), `save_time=largest`, `save_location=native`, `notCallback=true`. A wrong centre number breaks sending. | Medium |
+
+## USSD
+
+USSD is a write followed by polling reads. The device also reports `need_support_ussd` as `"yes"`.
+
+<Callout type="info">
+USSD uses the older code path. It fetches `cmd=get_token` and sends it unhashed. On this firmware the token is empty, so `CSRFToken=` is empty.
+</Callout>
+
+### Send, reply and cancel
+
+`POST goformId=USSD_PROCESS` with:
+
+| Field | Value |
+|---|---|
+| `USSD_operator` | The action. `ussd_cancel` cancels a session. The send and reply values were not captured. Similar firmware uses `ussd_send` and `ussd_reply`. |
+| `USSD_send_number` | The code to dial, for example `*804%23`. Use for a new session. |
+| `USSD_reply_number` | The reply text. Use inside an open session. |
+| `notCallback` | `true` |
+
+```http
+goformId=USSD_PROCESS&USSD_operator=OPERATOR&USSD_send_number=*804%23&notCallback=true
+```
+
+Opening the USSD page in the stock UI sends `USSD_PROCESS` with `ussd_cancel` as a **GET** to `proc_post`, which the device accepts.
+
+### Poll for the result
+
+If the POST returns `result: "success"`, poll `GET cmd=ussd_write_flag` once per second.
+
+| `ussd_write_flag` | Meaning |
+|---|---|
+| `15` | Pending. Poll again. |
+| `16` | Response ready. Read `ussd_data_info`. |
+| `13` | Cancel completed |
+| `1` | No service |
+| `2` | The network ended the session |
+| `3`, `4`, `unknown` | Timeout |
+| `10` | Retry |
+| `41` | Operation not supported |
+| `99` | USSD not supported |
+| other | Failure |
+
+```http
+GET cmd=ussd_data_info
+```
+
+Returns `ussd_data` (hex-encoded text, exact encoding unconfirmed), `ussd_action` (session state) and `ussd_dcs` (data coding scheme).
+
+The Safaricom dashboard's "Check balance" and "Buy Package" buttons send USSD codes. The UI refuses to send them when `net_select` is `Only_LTE`.
+
+## Phonebook
+
+Status: **Code only**, except the reads noted.
+
+### Reads
+
+```http
+GET cmd=pbm_init_flag
+GET cmd=pbm_capacity_info&pbm_location=pbm_sim
+GET cmd=pbm_data_total&mem_store=2&page=0&data_per_page=2000&orderBy=name&isAsc=true
+```
+
+- `pbm_init_flag` is `"0"` when the phonebook is ready.
+- `pbm_capacity_info` returns `pbm_sim_type`, `pbm_sim_max_record_num` (250), `pbm_sim_used_record_num`, `pbm_sim_max_name_len` (20) and `pbm_sim_max_number_len` (40). Use `pbm_location=pbm_native` for the device store.
+- `pbm_data_total` with `mem_store=2` lists all contacts. `pbm_data_info` takes `mem_store` of `0` or `1` for one store. `data_per_page=0` is sent as `1`.
+
+Each entry in `pbm_data` has `pbm_id`, `pbm_location`, `pbm_number`, `pbm_anr`, `pbm_anr1`, `pbm_group`, `pbm_name` (UCS-2 hex) and `pbm_email` (UCS-2 hex).
+
+### Writes
+
+All include `notCallback=true`.
+
+| goformId | Fields | Risk |
+|---|---|---|
+| `PBM_CONTACT_ADD` | `location`, `name` (UCS-2 hex), `mobilephone_num`. Device store only: `add_index_pc`, `homephone_num`, `officephone_num`, `email` (UCS-2 hex), `groupchoose` (default `common`). SIM store: `edit_index`. Optional `delId` to replace. | Low |
+| `PBM_CONTACT_DEL` | `del_option=delete_num`, `delete_id` (`id1,id2`, comma-separated) | Medium |
+
+After an add, poll `GET cmd=pbm_write_flag`. `0` is success. `6`, `7`, `8`, `9`, `10`, `11` and `14` are failures. Any other value means still writing. Use `location` of `1` for the device and `0` for the SIM (unconfirmed).

@@ -1,0 +1,89 @@
+---
+title: Overview
+description: What the Kimem MiFi M30S PRO web control API is, how it is organised, and how to make your first call.
+---
+
+The Kimem MiFi M30S PRO (Safaricom Ethiopia build, firmware `3.08.19`) has no official API. Its web admin UI talks to the device over a small HTTP interface, and this documentation describes that interface so you can script the device or build your own app.
+
+Everything here comes from two sources: static analysis of the saved web UI (`app.js` and page chunks), and a read-only live capture against a real device on 2026-12-13. Where the two disagree, this documentation follows the live capture.
+
+<Callout type="warn">
+This is an unofficial, reverse-engineered interface. It can change with firmware. It also controls a real device: a wrong write can lock you out of Wi-Fi, lose SIM service, or require a factory reset. Read [Safety](/docs/client-guide#safety) before sending any write.
+</Callout>
+
+## How the API works
+
+There are only two routes. Every feature is multiplexed through them.
+
+| Purpose | Method | URL |
+|---|---|---|
+| Read state | `GET` | `http://192.168.0.1/reqproc/proc_get` |
+| Perform an action | `POST` | `http://192.168.0.1/reqproc/proc_post` |
+
+- A **read** names one or more fields in a `cmd` query parameter, and the device returns a flat JSON object of those fields.
+- A **write** is a form-encoded body with a `goformId` that names the action, plus that action's fields.
+- Every request after login carries a session value called `uniquelogincredentials`.
+
+## Quick start
+
+The minimal flow is: get a nonce, log in, read something, log out.
+
+```bash
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+BASE=http://192.168.0.1
+
+# 1. Nonce
+NONCE=$(curl -s -A "$UA" "$BASE/reqproc/proc_get?cmd=get_random_login&isTest=false" | jq -r .random_login)
+
+# 2. Credentials (see Authentication for the exact scheme)
+USER_B64=$(printf 'admin' | base64)
+PASS_B64=$(printf '%s' "$(printf '%s' "${NONCE}YOURPASSWORD" | sha256sum | cut -d' ' -f1)" | base64 -w0)
+CRED=$(head -c 64 /dev/urandom | xxd -p -c 128)
+
+# 3. Login
+RESP=$(curl -s -A "$UA" -e "$BASE/index.html" -H 'X-Requested-With: XMLHttpRequest' \
+  --data-urlencode "isTest=false" --data-urlencode "uniquelogincredentials=null" \
+  --data-urlencode "username=$USER_B64" --data-urlencode "password=$PASS_B64" \
+  --data-urlencode "goformId=LOGIN" --data-urlencode "unique_login_credentials=$CRED" \
+  "$BASE/reqproc/proc_post")
+SESSION=$(echo "$RESP" | jq -r .unique_login_credentials)
+
+# 4. Read signal and connection state
+curl -s -A "$UA" "$BASE/reqproc/proc_get?cmd=system_status&isTest=false&uniquelogincredentials=$SESSION"
+```
+
+<Callout type="info">
+A browser-style `User-Agent` is required. The device closes the connection without replying when it sees curl's default User-Agent. See [Transport](/docs/transport).
+</Callout>
+
+## Documentation map
+
+| Page | Contents |
+|---|---|
+| [Transport](/docs/transport) | Request and response format, headers, quirks, timeouts |
+| [Authentication](/docs/authentication) | Login hashing, session value, lockout, logout |
+| [Status and telemetry](/docs/status) | Device status, signal, SIM, clients, traffic, battery |
+| [Wi-Fi](/docs/wifi) | SSID, security, MAC filter, client names |
+| [Network](/docs/network) | DHCP, static IP, mobile data, APN, network selection, roaming, cell lock |
+| [SMS, USSD and phonebook](/docs/sms-ussd) | Messages, USSD sessions, contacts |
+| [Firewall](/docs/firewall) | Port filter, port forwarding, URL filter, UPnP, DMZ |
+| [System](/docs/system) | Time, password, reboot, factory reset, upgrades, logs |
+| [Client guide](/docs/client-guide) | TypeScript client, polling, error handling, safety |
+
+## Confidence labels
+
+Each endpoint carries a label showing how much is known about it.
+
+| Label | Meaning |
+|---|---|
+| **Verified** | Request and response confirmed from the page code, and for most reads, from a live capture. |
+| **Code only** | The request shape is exact (read from the code), but the page that uses it was not captured on this device. Test before relying on it. |
+| **Partial** | Request is known but some field names come from a free-form object and are not visible. |
+| **Unverified** | Inferred from naming or from similar firmware. Do not ship without testing. |
+| **Restricted** | Secret, destructive, or dangerous. Handle with care. |
+
+## Conventions used in these pages
+
+- Reads are shown as `GET cmd=...`. The full URL is `/reqproc/proc_get?cmd=...&isTest=false&uniquelogincredentials=SESSION`. Lists of fields need `multi_data=1`.
+- Writes are shown as `POST goformId=...`. The common fields (`isTest`, `uniquelogincredentials`) are always added. See [Transport](/docs/transport#writes).
+- **All values returned by the device are strings**, including numbers and booleans (`"1"`, `"0"`, `"yes"`). An empty string means "not set".

@@ -1,0 +1,144 @@
+---
+title: Wi-Fi
+description: Read and change SSID settings, the Wi-Fi switch, advanced radio settings, the MAC filter and client names.
+---
+
+<Callout type="warn">
+Changing the SSID, password, security mode or Wi-Fi switch disconnects every Wi-Fi client, including the one running your code. If you are connected over Wi-Fi, expect to lose the device and rejoin. Turning Wi-Fi off from a Wi-Fi client removes your only path to the device unless you also have USB or Ethernet.
+</Callout>
+
+## Read the SSID configuration
+
+```http
+GET cmd=wifi_cur_state,wifiEnabled,tz_ssid2_enable,tz_ssid3_enable,tz_ssid4_enable,NoForwarding,MAX_Station_num,SSID1,AuthMode,HideSSID,MAX_Access_num,EncrypType,DefaultKeyID,Key1Str1,Key2Str1,Key3Str1,Key4Str1,WPAPSK1,m_SSID,m_AuthMode,m_HideSSID,m_MAX_Access_num,m_EncrypType,pmf_status,wpa2_pmf_status,wifi_mac,wifi_sta_connection&multi_data=1
+```
+
+The UI requests many more fields for SSID2 to SSID4 (`SSID2`, `HideSSID2`, `AuthMode2`, `MAX_Access_num2`, and the same with `3` and `4`). Only the main SSID is visible on the reference device.
+
+| Field | Meaning |
+|---|---|
+| `wifi_cur_state` | `"1"` radio on |
+| `SSID1` | Main SSID name, plain text |
+| `HideSSID` | `"0"` SSID is broadcast (visible), `"1"` hidden |
+| `AuthMode` | `OPEN`, `WPA2PSK`, `WPAPSKWPA2PSK`, `WPA3PSKWPA2PSK`, `WPA3PSK`. Also seen in code: `SHARED`, `WPAPSK`, `WPAWPA2PSKTKIP`, `WPAWPA2PSKAES`. |
+| `EncrypType` | `TKIP`, `AES`, `TKIPAES`, `WEP`, `NONE` |
+| `WPAPSK1` | **Wi-Fi password in plain text.** `WPAPSK1_encode` is the Base64 form. Treat both as secrets. |
+| `MAX_Access_num` | Maximum clients for this SSID |
+| `MAX_Station_num` | Device-wide client limit (8 on the reference device) |
+| `NoForwarding` | `"1"` client isolation on |
+| `tz_ssid2_enable` to `tz_ssid4_enable` | Extra SSIDs on or off |
+| `m_*` | Guest SSID equivalents |
+| `pmf_status*`, `wpa2_pmf_status*` | Protected Management Frames flags |
+| `wifi_mac` | Access point MAC |
+| `wifi_sta_connection` | Wi-Fi-as-WAN mode flag |
+
+The sum of `MAX_Access_num` across enabled SSIDs must not exceed `MAX_Station_num`. The stock UI refuses to save otherwise. Enforce the same rule.
+
+## Change SSID settings: `SET_WIFI_SSID1_SETTINGS`
+
+Risk: **High**. Status: **Verified** in the page code.
+
+| Field | Value |
+|---|---|
+| `goformId` | `SET_WIFI_SSID1_SETTINGS` |
+| `ssid` | `base64(utf8(SSID))` |
+| `base64_encrypted_SSID` | `1` |
+| `broadcastSsidEnabled` | Despite the name, send the `HideSSID` value: `0` visible, `1` hidden |
+| `MAX_Access_num` | Maximum clients |
+| `security_mode` | One of the `AuthMode` values |
+| `passphrase` | `base64(utf8(password))` |
+| `cipher` | `1` |
+| `security_shared_mode` | Same as `cipher` for `WPAPSK`, `WPA2PSK`, `WPAPSKWPA2PSK`; `NONE` for open and WPA3 modes |
+| `show_qrcode_flag` | `0` |
+| `wep_default_key` | `0` |
+| `wep_key_1` to `wep_key_4` | Empty unless using WEP |
+| `WEP1Select` | `0` (`1` when a WEP key is 5 or 13 characters) |
+| `pmf_status` | `0` |
+| `wpa2_pmf_status` | The value you read |
+
+```http
+goformId=SET_WIFI_SSID1_SETTINGS&ssid=BASE64_SSID&broadcastSsidEnabled=0&MAX_Access_num=8&security_mode=WPA2PSK&passphrase=BASE64_PASSWORD&cipher=1&show_qrcode_flag=0&wep_default_key=0&wep_key_1=&wep_key_2=&wep_key_3=&wep_key_4=&WEP1Select=0&pmf_status=0&wpa2_pmf_status=&base64_encrypted_SSID=1&security_shared_mode=1
+```
+
+The stock UI only checks that the response is truthy. Check `result === "success"` yourself, then wait and re-read `SSID1` and `AuthMode`.
+
+Other SSIDs use `SET_WIFI_SSID4_SETTINGS` (the UI's "SSID2", client limit `MAX_Access_num2`), `SET_WIFI_SSID3_SETTINGS` (`MAX_Access_num3`) and `SET_WIFI_SSID5_SETTINGS` (`MAX_Access_num4`). After saving them the page also posts `SET_WIFI_INFO2` with `wifiEnabled` and `wifiOrder`. These were not captured on the reference device.
+
+## Wi-Fi switch: `SET_WIFI_INFO`
+
+Risk: **High**. Status: **Code only**.
+
+| Field | Value |
+|---|---|
+| `goformId` | `SET_WIFI_INFO` |
+| `wifiEnabled` | `1` on, `0` off |
+| `wifiOrder` | `0` |
+| `wifi_2g5g_select` | Only when `wifi_chip_type` is `REALTEK_8822BS` |
+
+Quick Settings uses this same call to force Wi-Fi on.
+
+## Advanced radio settings
+
+Read:
+
+```http
+GET cmd=WirelessMode,wifi_channel_selection_dcs,NoForwarding,wifi_channel_selection_times,CountryCode,Channel,Channel_cur,HT_MCS,wifi_band,wifi_11n_cap,MAX_Access_num,m_MAX_Access_num,MAX_Station_num,wifi_sta_connection,manual_channelOption_start,wifi_chip_type,tz_wifi_ch_hi_max,wifi_2g5g_select,wifi_dfs_enable&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `WirelessMode` | UI list: `4` is 802.11 b/g/n, `2` is n only, `0` b only, `1` g only. The reference device returns `"6"`, probably b/g/n/ax for its AIC8800 chip. |
+| `Channel` | `"0"` is auto |
+| `Channel_cur` | The channel in use (`"9"` on the reference device) |
+| `tz_wifi_ch_hi_max` | Highest channel (`"13"`) |
+| `wifi_11n_cap` | `"0"` 20 MHz, `"1"` 20/40 MHz |
+| `wifi_band` | `a` is 5 GHz, otherwise 2.4 GHz. This device is 2.4 GHz only. |
+| `CountryCode` | Regulatory country |
+
+Write (`SET_WIFI_INFO`, risk **Medium**, status **Code only**): `wifiMode` (`4` or `2`), `selectedChannel`, `NoForwarding`. A longer variant also sends `countryCode`, `MAX_Access_num`, `m_MAX_Access_num`, `wifi_band`, `abg_rate`, `wifi_11n_cap`, `wifi_channel_selection_times`, `wifi_channel_selection_dcs` and `wifi_dfs_enable`. Which variant the device page sends was not confirmed. Changing the country code or channel can make the access point invisible to some clients.
+
+## MAC filter
+
+Read:
+
+```http
+GET cmd=ACL_mode,wifi_mac_black_list,wifi_hostname_black_list,wifi_mac_white_list,user_ip_addr,client_mac_address&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `ACL_mode` | `"0"` off, `"1"` whitelist, `"2"` blacklist |
+| `wifi_mac_black_list`, `wifi_mac_white_list` | MACs joined with `;`. Empty string means no entries. |
+| `wifi_hostname_black_list` | Hostnames parallel to the blacklist |
+| `user_ip_addr`, `client_mac_address` | **The IP and MAC of the machine making the request.** Use them to avoid blocking yourself. |
+
+Write: `WIFI_MAC_FILTER`. Risk: **High**. Status: **Verified** (used by Connected Devices).
+
+| Field | Value |
+|---|---|
+| `goformId` | `WIFI_MAC_FILTER` |
+| `ACL_mode` | `0`, `1` or `2` |
+| `wifi_mac_black_list` | Uppercase MACs joined with `;`, sent with mode `2` |
+| `wifi_mac_white_list` | MACs joined with `;`, sent with mode `1` |
+
+To block a device, send `ACL_mode=2` with the whole blacklist plus the new MAC. To unblock, send the list without it (an empty string if nothing remains).
+
+Rules the stock UI enforces, which you should copy:
+
+- At most 10 entries.
+- Refuse to block the client whose IP equals `user_ip_addr`.
+- Never enable a whitelist that does not contain your own MAC, or every other client is locked out.
+
+## Rename a client
+
+`EDIT_HOSTNAME`. Risk: **Low**. Status: **Verified**.
+
+| Field | Value |
+|---|---|
+| `goformId` | `EDIT_HOSTNAME` |
+| `mac` | Client MAC |
+| `hostname` | New name |
+
+## WPS
+
+Not in this device's menu (`tz_ability_supported_wps` is `"0"`). The code has `ENABLE_WPS_SET` (`tz_wps_enable`, `current_pin_switch`) and `WIFI_WPS_SET` (`WPS_SSID`, `wps_mode` as `PBC` or `PIN`, `wifi_wps_index`, `wps_pin`). Unverified on this device.

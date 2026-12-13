@@ -1,0 +1,136 @@
+---
+title: Firewall
+description: Port filtering, port forwarding, URL filtering, UPnP and DMZ.
+---
+
+## URL filtering
+
+This feature was tested live: an entry was added, checked against real traffic, then deleted.
+
+### Read
+
+```http
+GET cmd=url_filter_enable,url_filter_enable1,url_filter_enable2,url_filter_rule,websURLFilters,websWhiteURLFilters&multi_data=1
+```
+
+```json
+{ "url_filter_enable": "1", "url_filter_enable1": "1", "url_filter_enable2": "1",
+  "url_filter_rule": "", "websURLFilters": "example.com", "websWhiteURLFilters": "" }
+```
+
+| Field | Meaning |
+|---|---|
+| `url_filter_enable` | Main filter on (`"1"`) or off |
+| `url_filter_enable1`, `url_filter_enable2` | Extra filters. Only shown for customer code `SC001`, so ignore them on this device. |
+| `url_filter_rule` | `"0"` blacklist, `"1"` whitelist. Any other value, including `""`, is treated as blacklist. |
+| `websURLFilters` | Blacklist, entries joined with `;` |
+| `websWhiteURLFilters` | Whitelist, entries joined with `;` |
+
+### Write
+
+| Action | goformId | Fields |
+|---|---|---|
+| Switch on or off | `URL_FILTER_SWITCH` | `url_filter_enable` = `1` or `0` |
+| Add (blacklist mode) | `URL_FILTER_ADD` | `addURLFilter` = entry |
+| Add (whitelist mode) | `WHITE_URL_FILTER_ADD` | `addURLFilter` = entry |
+| Delete (blacklist mode) | `URL_FILTER_DELETE` | `url_filter_delete_id` |
+| Delete (whitelist mode) | `GOFORM_WHITE_URL_FILTER_DELETE` | `url_filter_delete_id` |
+
+Examples (both returned `{"result":"success"}` live):
+
+```http
+goformId=URL_FILTER_ADD&addURLFilter=example.com
+goformId=URL_FILTER_DELETE&url_filter_delete_id=0%3B
+```
+
+**Delete IDs** are 0-based positions in the list as the device returned it, ascending, joined with `;` and ending with `;`. Deleting the first and third entries sends `0;2;`. Positions shift after a delete, so re-read the list after every change.
+
+**Limits** enforced by the stock UI, which you should copy:
+
+- At most 10 entries.
+- At most 32 characters per entry.
+- Entries are stored exactly as typed. Bare domains such as `example.com` are best. The UI also accepts `http://example.com/path` and `www.x.org:8080`, but whether a scheme or path changes matching is unknown.
+
+### How blocking behaves
+
+In the test, a blocked site timed out on `http://`, `https://`, `www.` and with encrypted DNS. There is no block page: the connection hangs until the client gives up. DNS answers from the router were unchanged.
+
+This suggests the router resolves the listed domain and drops traffic to the resulting IP addresses, rather than matching the hostname. If so (unconfirmed):
+
+- Subdomains are blocked only because they share IPs.
+- Sites that share CDN addresses with a blocked domain may be blocked too.
+- Sites with rotating IPs may slip through until the rule refreshes.
+- IPv6 destinations were not tested.
+
+Changes took effect within about 10 seconds, both on add and on delete.
+
+## Port filtering
+
+Risk: **Medium**. A default-drop policy can cut LAN clients off from the internet. Status: **Verified** in code.
+
+### Read
+
+```http
+GET cmd=IPPortFilterEnable,DefaultFirewallPolicy,IPPortFilterRules_0,IPPortFilterRules_1,IPPortFilterRulesv6_0&multi_data=1
+```
+
+Request `IPPortFilterRules_0` to `IPPortFilterRules_9` and `IPPortFilterRulesv6_0` to `IPPortFilterRulesv6_9`. Each rule is a comma-separated string.
+
+| Position | Meaning |
+|---|---|
+| 0 | Source IP (`any/0` means any) |
+| 1 | Not read by the UI (probably source mask) |
+| 2, 3 | Source port from, to (`0` means any) |
+| 4 | Destination IP (`any/0` means any) |
+| 5 | Not read by the UI |
+| 6, 7 | Destination port from, to (`0` means any) |
+| 8 | Protocol: `1` TCP, `2` UDP, `3` TCP+UDP, `4` ICMP, `5` all |
+| 9 | Action: `1` accept, anything else drop |
+| 10 | Comment |
+| 11 | MAC |
+
+The UI numbers IPv4 rules 0 to 9 and IPv6 rules 10 to 19.
+
+### Write
+
+| goformId | Fields |
+|---|---|
+| `BASIC_SETTING` | `portFilterEnabled` (`0` or `1`), `defaultFirewallPolicy` (the UI default is `1`; the meaning is not confirmed) |
+| `ADD_IP_PORT_FILETER_V4V6` | `mac_address` (uppercase `AA:BB:...` or empty), `sip_address`, `dip_address`, `sFromPort`, `sToPort`, `dFromPort`, `dToPort` (UI defaults 1 to 65535), `action` (`Accept` or `Drop`), `protocol` (`None` for all, `TCP`, `UDP`, `ICMP`), `comment`, `ip_version` (`ipv4` or `ipv6`) |
+| `EDIT_IP_PORT_FILETER_V4V6` | Same fields plus `index` |
+| `DEL_IP_PORT_FILETER_V4V6` | `delete_id` (IPv4 indices, `0;3;`) and `delete_id_v6` (IPv6 indices minus 10, `1;`) |
+
+The UI allows at most 10 rules. Keep the misspelling `FILETER` exactly.
+
+## Port forwarding (port map)
+
+The reference device uses the port map API. Status: read confirmed, writes **Code only**.
+
+```http
+GET cmd=PortMapEnable,PortMapRules_0,PortMapRules_1&multi_data=1
+```
+
+Request `PortMapRules_0` to `PortMapRules_9`. A rule is `destIp,fromPort,fromPortEnd,toPort,toPortEnd,protocol,comment`.
+
+| goformId | Fields | Risk |
+|---|---|---|
+| `ADD_PORT_MAP` | `portMapEnabled`, `fromPort`, `fromPortEnd`, `ip_address`, `toPort`, `toPortEnd`, `protocol`, `comment`. Sending only `portMapEnabled` acts as the on/off switch. | Medium (exposes LAN hosts) |
+| `DEL_PORT_MAP` | `delete_id` | Low |
+
+The code also has a virtual-server variant (`VIRTUAL_SERVER`, `FW_FORWARD_ADD`, `FW_FORWARD_DEL`, reading `PortForwardEnable` and `PortForwardRules_N`). The live device did not use it.
+
+## UPnP
+
+```http
+GET cmd=upnpEnabled&multi_data=1
+```
+
+`"1"` means on. Write: `UPNP_SETTING` with `upnp_setting_option` (`1` or `0`). Risk: Medium. Status: **Code only**.
+
+## DMZ
+
+```http
+GET cmd=DMZEnable,DMZIPAddress&multi_data=1
+```
+
+Write: `DMZ_SETTING` with `DMZEnabled` (`1` or `0`) and `DMZIPAddress` (only when enabling). Risk: **High**, because it exposes one LAN host to the internet. Status: **Code only**.

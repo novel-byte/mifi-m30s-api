@@ -1,0 +1,149 @@
+---
+title: System
+description: SIM PIN, time, password, reboot, factory reset, upgrades and logs.
+---
+
+Risk levels used on this page: **Low** (cosmetic), **Medium** (temporary loss of a feature or connection), **High** (loss of access to the device, network or SIM, may need physical access), **Critical** (irreversible or can brick the device).
+
+## Session and language
+
+| goformId | Fields | Risk | Status |
+|---|---|---|---|
+| `LOGIN` | See [Authentication](/docs/authentication) | Lockout after 5 bad attempts | Verified |
+| `LOGOUT` | none | Low | Verified |
+| `SET_WEB_LANGUAGE` | `Language` (`en`, `ah` for Amharic) | Low | Verified |
+| `SET_FIRST_LOGIN` | none (clears the first-login flag) | Low | Verified |
+
+The reference device lists `set_need_language` as `en,ah`. The code also mentions `am`, which this build does not use.
+
+<a id="change-password"></a>
+
+## Change password: `CHANGE_PASSWORD`
+
+Risk: **High**. If you forget the new password, only a hardware factory reset recovers the device. Status: **Verified** in code. The page was not opened live.
+
+1. Fetch a nonce: `GET cmd=get_random_login`.
+2. Send:
+
+| Field | Value |
+|---|---|
+| `goformId` | `CHANGE_PASSWORD` |
+| `newUsername` | `base64(utf8(username))` |
+| `newPassword` | `base64(utf8(newPassword))`. This is **plain text in Base64, not hashed**. |
+| `oldPassword` | `base64( sha256_hex( random_login + currentPassword ) )` |
+
+```http
+goformId=CHANGE_PASSWORD&newUsername=YWRtaW4%3D&newPassword=BASE64_NEW&oldPassword=BASE64_HASH_OLD
+```
+
+`{"result":"success"}` means it worked. Anything else means the current password was wrong. The stock UI logs out afterwards. Because the new password is only Base64-encoded, send it from a trusted Wi-Fi client only.
+
+## SIM PIN
+
+Risk: **High**. Three wrong PINs lock the SIM and require the PUK. Ten wrong PUKs block the SIM permanently. Status: **Code only**.
+
+Before any attempt, read `pinnumber` and `puknumber` ([Status](/docs/status#sim-and-pin-state)), show the remaining count, and ask for a second confirmation when only one attempt is left.
+
+| goformId | Fields | Effect |
+|---|---|---|
+| `ENTER_PIN` | `PinNumber` | Unlock the SIM when `modem_main_state` is `modem_waitpin`. Timeout 100 s. |
+| `ENTER_PUK` | `PUKNumber`, `PinNumber` (the new PIN) | Unlock when the state is `modem_waitpuk`. Timeout 100 s. |
+| `ENABLE_PIN` | `OldPinNumber` | Turn PIN lock on |
+| `ENABLE_PIN` | `OldPinNumber`, `NewPinNumber` | Change the PIN (same goformId, extra field) |
+| `DISABLE_PIN` | `OldPinNumber` | Turn PIN lock off |
+
+## Time
+
+### Read
+
+```http
+GET cmd=sntp_year,sntp_month,sntp_day,sntp_hour,sntp_minute,sntp_second,sntp_time_set_mode,sntp_server0,sntp_server1,sntp_server2,sntp_other_server0,sntp_other_server1,sntp_other_server2,sntp_timezone,sntp_timezone_index,sntp_dst_enable,sntp_process_result,syn_done,auto_refresh_sntp&multi_data=1
+```
+
+| Field | Meaning |
+|---|---|
+| `sntp_time_set_mode` | `auto` or `manual` |
+| `sntp_server_list1` to `sntp_server_list10` | Selectable servers |
+| `syn_done` | `"1"` synced, `"0"` failed, anything else in progress |
+| `sntp_timezone` | Reference device: `"3"` |
+
+### Write: `SNTP`
+
+Risk: Low. Status: **Verified**.
+
+| Field | Value |
+|---|---|
+| `goformId` | `SNTP` |
+| `manualsettime` | `auto` or `manual` |
+| `sntp_server1_ip`, `sntp_server2_ip`, `sntp_server3_ip` | Servers |
+| `sntp_other_server0` to `sntp_other_server2` | Custom servers |
+| `timezone` | The part of the UI timezone value before `_` |
+| `sntp_timezone_index` | Index |
+| `DaylightEnabled` | DST flag |
+| `time_year`, `time_month`, `time_day`, `time_hour`, `time_minute`, `time_second` | For manual mode |
+
+`result: "processing"` means the device is busy. In `auto` mode the device needs a WAN connection. Poll `syn_done` afterwards. `SNTP_Getdatastatic` refreshes the static data.
+
+## Reboot
+
+```http
+POST goformId=REBOOT_DEVICE
+```
+
+Risk: **Medium**. The device is offline for about a minute and the session is lost. Log in again when it is reachable. The reboot page was not opened live.
+
+`SAVE_SCHEDULE_REBOOT` sets a schedule with `schedule_reboot_switch`, `schedule_reboot1_weekday`, `schedule_reboot1_hour`, `schedule_reboot1_minute` and `schedule_reboot_in_idle_time`. It is not in the visible menu. Status: **Code only**.
+
+## Factory reset
+
+```http
+POST goformId=RESTORE_FACTORY_SETTINGS
+```
+
+Risk: **Critical**. It likely erases the Wi-Fi name and password, the admin password, APNs, firewall rules and SMS, then reboots to defaults. Do not call it from automation. Status: **Code only**.
+
+## Firmware upgrade
+
+Risk: **Critical**. A power loss or a wrong image can brick the device. The page was not captured, so the flow this device uses is unconfirmed. Do not implement upgrades in a client. Direct users to the stock web UI.
+
+The code contains three flows:
+
+| Flow | Steps |
+|---|---|
+| FOTA | `open_check_upgrade` (`check_upgrade_flag=1`, `check_need_upgrade=2`, `check_confirm_upgrade=2`), poll `check_need_upgrade`, then `start_upgrade` (`check_confirm_upgrade=1` accept, `0` decline) |
+| TR-069 (the status page's "check upgrade" button) | `tr069_check_upgrade`, poll `tr069_check_need_upgrade` and `fota_result` each second (max 120), then `tr069_start_upgrade` with `tr069_confirm_upgrade=1` or `0`, then poll `fota_result` |
+| Local file | `update_file_size` and `TZ_START_SYSTEM_UPGRADE`. The upload URL and form fields were not found. |
+
+`fota_result` values: `5` package verification failed, `6` other error, `7` restarting (success). The stock UI requires battery of at least 10 percent and a WAN connection before it starts.
+
+Read status with:
+
+```http
+GET cmd=check_need_upgrade,fota_result,tr069_check_need_upgrade&multi_data=1
+GET cmd=tz_upgrade_errno
+```
+
+## Logs and diagnostics
+
+Status: **Code only**. Logs can contain IMSI, IMEI and phone numbers, so do not store or share them unredacted.
+
+| Request | Purpose |
+|---|---|
+| `GET cmd=syslog_level&multi_data=1` | Current log level |
+| `GET cmd=is_have_system_log,is_start_syslog&multi_data=1` | Whether logs exist and logging is on |
+| `GET cmd=cmd_sysmex_syslog&_=TIMESTAMP` | Log contents (empty string means none) |
+| `POST goformId=TZ_SET_SYSLOG_LEVEL` with `syslog_level` | Set the level |
+| `POST goformId=export_system_log_start` / `export_system_log_stop` | Export |
+| `GET cmd=cmd_sysmex_syslog_delete` | Delete logs (a write) |
+
+### Ping and traceroute
+
+```http
+GET cmd=network_tools&pingTimes=4&url=8.8.8.8&port=80&subcmd=0&_=TIMESTAMP
+```
+
+`subcmd=0` is ping and `subcmd=1` is traceroute. This starts a job on the device, so it is a write despite being a GET. The response format was not captured. Stop a running job with `POST goformId=TZ_KILL_PING`. The stock UI sends that automatically when you leave the page.
+
+## Quick Settings wizard: `QUICK_SETUP_EX`
+
+Risk: **High**. It rewrites the APN and Wi-Fi settings in one call. Status: **Verified** in code, not run live. Prefer the individual [APN](/docs/network#apn-profiles) and [Wi-Fi](/docs/wifi) calls, which are easier to reason about. If Wi-Fi is off, the wizard first sends `SET_WIFI_INFO` with `wifiEnabled=1`.
