@@ -13,12 +13,16 @@ npm install
 npm run dev     # http://localhost:3000
 ```
 
-Production build:
+Static build (written to `out/`) and a local preview of it:
 
 ```bash
 npm run build
-npm start
+npm run preview
 ```
+
+## Deployment
+
+Every push to `main` builds the site and deploys it to GitHub Pages through `.github/workflows/deploy.yml`. In the repository settings, Pages must use **GitHub Actions** as its source.
 
 ## Layout
 
