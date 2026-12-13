@@ -53,3 +53,19 @@ body {
 .prose :not(pre) > code {
   font-size: 0.8125rem;
 }
+
+/* ---------- Landing ---------- */
+.hero-glow {
+  background: radial-gradient(
+    ellipse 60% 100% at 50% 0%,
+    color-mix(in srgb, var(--color-fd-foreground) 11%, transparent),
+    transparent 70%
+  );
+}
+
+.text-gradient {
+  background: linear-gradient(180deg, var(--color-fd-foreground) 30%, color-mix(in srgb, var(--color-fd-foreground) 55%, transparent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}

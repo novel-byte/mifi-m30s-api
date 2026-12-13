@@ -16,7 +16,7 @@ export function baseOptions(): BaseLayoutProps {
   return {
     nav: {
       title: <Logo />,
-      url: '/docs',
+      url: '/',
     },
     links: [
       { text: 'Docs', url: '/docs', active: 'nested-url', on: 'nav' },
